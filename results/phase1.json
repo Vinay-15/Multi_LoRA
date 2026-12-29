@@ -1,0 +1,108 @@
+{
+  "gpu": "NVIDIA A100-PCIE-40GB MIG 3g.20gb",
+  "torch": "2.6.0+cu124",
+  "args": {
+    "model": "/projects/viko1211/hf/hub/models--Qwen--Qwen2.5-1.5B-Instruct/snapshots/989aa7980e4cf806f80c7fef2b1adb7bc71aa306",
+    "device": "cuda",
+    "out": "results/phase1.json",
+    "prompts": [
+      128,
+      512,
+      1024,
+      2048,
+      4096
+    ],
+    "batches": [
+      1,
+      4,
+      16,
+      32,
+      64,
+      128
+    ],
+    "decode_prompt": 512,
+    "steps": 64,
+    "reps": 5,
+    "gbps": 775,
+    "tflops": 134
+  },
+  "prefill": [
+    {
+      "prompt": 128,
+      "ttft_ms": 17.851900774985552,
+      "best_ms": 3.983778849032258
+    },
+    {
+      "prompt": 512,
+      "ttft_ms": 25.91246902011335,
+      "best_ms": 11.796742144
+    },
+    {
+      "prompt": 1024,
+      "ttft_ms": 46.51192994788289,
+      "best_ms": 23.593484288
+    },
+    {
+      "prompt": 2048,
+      "ttft_ms": 88.06768408976495,
+      "best_ms": 47.186968576
+    },
+    {
+      "prompt": 4096,
+      "ttft_ms": 184.10188890993595,
+      "best_ms": 94.373937152
+    }
+  ],
+  "decode": [
+    {
+      "batch": 1,
+      "tpot_ms": 17.846931936219335,
+      "best_ms": 4.003904743225807,
+      "launch_ms": 17.194128595292568,
+      "tokens_per_s": 56.032039768726676
+    },
+    {
+      "batch": 4,
+      "tpot_ms": 17.959503922611475,
+      "best_ms": 4.064282425806452,
+      "launch_ms": 17.286522430367768,
+      "tokens_per_s": 222.72330111322827
+    },
+    {
+      "batch": 16,
+      "tpot_ms": 19.542597350664437,
+      "best_ms": 4.305793156129032,
+      "launch_ms": 17.078410950489342,
+      "tokens_per_s": 818.7243339717077
+    },
+    {
+      "batch": 32,
+      "tpot_ms": 28.938808478415012,
+      "best_ms": 4.627807463225806,
+      "launch_ms": 17.37520459573716,
+      "tokens_per_s": 1105.7815329151606
+    },
+    {
+      "batch": 64,
+      "tpot_ms": 46.606317977420986,
+      "best_ms": 5.271836077419355,
+      "launch_ms": 17.281227628700435,
+      "tokens_per_s": 1373.2043803804797
+    },
+    {
+      "batch": 128,
+      "tpot_ms": 83.08700239285827,
+      "best_ms": 6.559893305806452,
+      "launch_ms": 17.379777505993843,
+      "tokens_per_s": 1540.5538328941113
+    }
+  ],
+  "cache": {
+    "with cache": 1077.4370930157602,
+    "no cache": 1905.9779949020594
+  },
+  "memory": {
+    "measured": 939524096,
+    "calculated": 939524096
+  }
+}
