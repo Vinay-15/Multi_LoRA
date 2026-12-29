@@ -8,7 +8,7 @@
 #SBATCH --time=00:30:00
 #SBATCH --output=phase1-%j.log
 #
-# Inside a GPU session:   bash run_phase1.sh test | chat "your question" | bench | all
+# Inside a GPU session:   bash run_phase1.sh test | chat "your question" | bench | compare | all
 # As a batch job:         sbatch run_phase1.sh
 set -eo pipefail
 
@@ -34,8 +34,13 @@ py() {
 case "${1:-all}" in
   test)  py test_model.py; py test_model.py --model "$MODEL_DIR" ;;
   chat)  py generate.py --model "$MODEL_DIR" --prompt "${2:-Explain what a GPU does in two sentences.}" ;;
-  bench) py bench.py --model "$MODEL_DIR" ;;
+  bench) py bench.py --model "$MODEL_DIR" "${@:2}" ;;     # extra options go to bench.py
   all)   nvidia-smi -L; py test_model.py; py test_model.py --model "$MODEL_DIR"
          py generate.py --model "$MODEL_DIR"; py bench.py --model "$MODEL_DIR" ;;
-  *)     echo "usage: bash run_phase1.sh test | chat \"question\" | bench | all"; exit 1 ;;
+  compare)   # is copying K and V what makes each extra request expensive?
+         for attn in copy fold; do for prompt in 64 512; do
+           py bench.py --model "$MODEL_DIR" --decode-only --attn $attn --decode-prompt $prompt \
+              --out results/decode_${attn}_${prompt}.json
+         done; done ;;
+  *)     echo "usage: bash run_phase1.sh test | chat \"question\" | bench | compare | all"; exit 1 ;;
 esac

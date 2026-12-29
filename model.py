@@ -100,6 +100,8 @@ def rotate(x, cos, sin):
 
 # ---------------------------------------------------------------- 3. Attention
 class Attention(nn.Module):
+    fold_heads = True       # False = the first version, which copies K and V 6x (kept to compare)
+
     def __init__(self, cfg, layer):
         super().__init__()
         self.cfg, self.layer = cfg, layer
@@ -126,17 +128,23 @@ class Attention(nn.Module):
             k, v = cache.update(self.layer, k, v)           # now [B, K, S, d]
         S = k.shape[2]
 
-        # Grouped-query attention: each K/V head serves H / K = 6 query heads.
-        k = k.repeat_interleave(H // K, dim=1)              # [B, H, S, d]
-        v = v.repeat_interleave(H // K, dim=1)
-
         # No token may see the future.
         #   T == 1 : decode. Everything stored is the past, so no mask is needed.
         #   T == S : prefill. Use the standard lower-triangular mask.
         assert T == 1 or T == S, "feed the whole prompt at once, then one token at a time"
 
-        # Computes softmax(q @ k^T / sqrt(d)) @ v with a fast GPU kernel.
-        out = F.scaled_dot_product_attention(q, k, v, is_causal=(T > 1))
+        # Grouped-query attention: each K/V head serves H / K = 6 query heads.
+        # scaled_dot_product_attention computes softmax(q @ k^T / sqrt(d)) @ v in one GPU kernel.
+        if T == 1 and self.fold_heads:
+            # Decode: treat the 6 query heads that share a K/V head as 6 "tokens" of that head.
+            # The answer is identical and the cache is read in place, with no copy.
+            out = F.scaled_dot_product_attention(q.reshape(B, K, H // K, d), k, v)
+            out = out.reshape(B, H, 1, d)
+        else:
+            # Prefill needs the causal mask, so repeat K and V to 12 heads: [B, H, S, d]
+            k = k.repeat_interleave(H // K, dim=1)
+            v = v.repeat_interleave(H // K, dim=1)
+            out = F.scaled_dot_product_attention(q, k, v, is_causal=(T > 1))
         return self.o_proj(out.transpose(1, 2).reshape(B, T, H * d))
 
 
@@ -178,8 +186,8 @@ class Qwen2(nn.Module):
         self.layers = nn.ModuleList(Layer(cfg, i) for i in range(cfg.num_hidden_layers))
         self.norm = RMSNorm(cfg.hidden_size, cfg.rms_norm_eps)
 
-    def forward(self, ids, cache=None, last_only=False):
-        """ids [B, T] -> scores for the next token, [B, T, vocab] ([B, 1, vocab] if last_only)."""
+    def hidden(self, ids, cache=None):
+        """ids [B, T] -> the vector for each token after all layers, [B, T, D]."""
         start = cache.length if cache is not None else 0
         T = ids.shape[1]
 
@@ -191,11 +199,18 @@ class Qwen2(nn.Module):
             x = layer(x, cos, sin, cache)
         if cache is not None:
             cache.length += T                                       # only after ALL layers stored
+        return x
 
+    def logits(self, x):
+        """Vectors -> scores for the next token. The embedding table is reused as the output matrix."""
+        return F.linear(self.norm(x), self.embed_tokens.weight)
+
+    def forward(self, ids, cache=None, last_only=False):
+        """ids [B, T] -> [B, T, vocab], or [B, 1, vocab] if last_only."""
+        x = self.hidden(ids, cache)
         if last_only:
             x = x[:, -1:]                                           # generation needs only the last
-        # Tied weights: the embedding table is reused as the output matrix.
-        return F.linear(self.norm(x), self.embed_tokens.weight)
+        return self.logits(x)
 
 
 def load_model(model_dir, device="cuda", dtype=torch.bfloat16):

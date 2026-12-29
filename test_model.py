@@ -10,7 +10,7 @@ import torch
 from transformers import AutoModelForCausalLM, Qwen2Config
 
 from generate import generate, generate_no_cache
-from model import KVCache, load_model
+from model import Attention, KVCache, load_model
 
 
 def check(name, ok, detail=""):
@@ -45,10 +45,13 @@ def main():
     check("logits match Hugging Face", diff < 1e-3 * a_.abs().max().item(), f"max difference {diff:.1e}")
 
     # 30 tokens as prefill, then 20 one at a time, must equal one full pass
-    cache = KVCache(ours.cfg, 2, 50, device, torch.float32)
-    parts = [ours(ids[:, :30], cache)] + [ours(ids[:, i:i + 1], cache) for i in range(30, 50)]
-    diff = (torch.cat(parts, 1) - b_).abs().max().item()
-    check("cached pass equals full pass", diff < 1e-3 * b_.abs().max().item(), f"max difference {diff:.1e}")
+    for name, fold in [("copy", False), ("fold", True)]:
+        Attention.fold_heads = fold
+        cache = KVCache(ours.cfg, 2, 50, device, torch.float32)
+        parts = [ours(ids[:, :30], cache)] + [ours(ids[:, i:i + 1], cache) for i in range(30, 50)]
+        diff = (torch.cat(parts, 1) - b_).abs().max().item()
+        check(f"cached pass equals full pass ({name})", diff < 1e-3 * b_.abs().max().item(),
+              f"max difference {diff:.1e}")
 
     ref = hf.generate(ids, attention_mask=torch.ones_like(ids), max_new_tokens=20, min_new_tokens=20,
                       do_sample=False, repetition_penalty=1.0, temperature=None, top_p=None, top_k=None)[:, 50:]

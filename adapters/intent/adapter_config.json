@@ -1,0 +1,14 @@
+{
+  "peft_type": "LORA",
+  "task_type": "CAUSAL_LM",
+  "bias": "none",
+  "lora_dropout": 0.0,
+  "base_model_name_or_path": "Qwen/Qwen2.5-1.5B-Instruct",
+  "inference_mode": true,
+  "r": 16,
+  "lora_alpha": 32,
+  "target_modules": [
+    "q_proj",
+    "v_proj"
+  ]
+}

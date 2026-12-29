@@ -14,7 +14,7 @@ import time
 import torch
 
 from generate import generate, generate_no_cache
-from model import KVCache, load_model
+from model import Attention, KVCache, load_model
 
 
 def sync():
@@ -44,7 +44,10 @@ def main():
     p.add_argument("--reps", type=int, default=5)
     p.add_argument("--gbps", type=float, default=775, help="memory bandwidth, GB/s (A100 3g.20gb estimate)")
     p.add_argument("--tflops", type=float, default=134, help="peak bf16 TFLOPS (A100 3g.20gb estimate)")
+    p.add_argument("--attn", choices=["fold", "copy"], default="fold", help="how decode shares K/V heads")
+    p.add_argument("--decode-only", action="store_true")
     a = p.parse_args()
+    Attention.fold_heads = a.attn == "fold"
 
     dev, dtype = a.device, torch.bfloat16
     model = load_model(a.model, dev, dtype)
@@ -71,8 +74,10 @@ def main():
 
     generate(model, prompt(1, 64), 16)      # warm-up
 
-    print("\n1. Prefill, one request\n  prompt   TTFT ms   best ms")
-    for T in a.prompts:
+    print(f"\nattention: {a.attn}")
+    if not a.decode_only:
+        print("\n1. Prefill, one request\n  prompt   TTFT ms   best ms")
+    for T in [] if a.decode_only else a.prompts:
         ids = prompt(1, T)
         model(ids, new_cache(1, T), last_only=True)
         ms = st.median(timed(lambda: model(ids, new_cache(1, T), last_only=True))[2] for _ in range(a.reps))
@@ -97,14 +102,15 @@ def main():
         print(f"  {B:6d} {ms:9.1f} {best:9.1f} {launch:11.1f} {1000 * B / ms:10.0f}")
         del cache
 
-    print("\n3. 64 new tokens after a 512-token prompt")
-    ids = prompt(1, 512)
-    for name, fn in [("with cache", generate), ("no cache", generate_no_cache)]:
+    if not a.decode_only:
+        print("\n3. 64 new tokens after a 512-token prompt")
+        ids = prompt(1, 512)
+    for name, fn in [] if a.decode_only else [("with cache", generate), ("no cache", generate_no_cache)]:
         ms = timed(lambda: fn(model, ids, 64))[2]
         res["cache"][name] = ms
         print(f"  {name:10s} {ms:8.0f} ms")
 
-    if dev == "cuda":
+    if dev == "cuda" and not a.decode_only:
         print("\n4. KV cache memory, 32 requests x 1024 tokens")
         torch.cuda.empty_cache()
         before = torch.cuda.memory_allocated()

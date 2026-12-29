@@ -1,0 +1,78 @@
+{
+  "gpu": "NVIDIA A100-PCIE-40GB MIG 3g.20gb",
+  "torch": "2.6.0+cu124",
+  "args": {
+    "model": "/projects/viko1211/hf/hub/models--Qwen--Qwen2.5-1.5B-Instruct/snapshots/989aa7980e4cf806f80c7fef2b1adb7bc71aa306",
+    "device": "cuda",
+    "out": "results/decode_copy_64.json",
+    "prompts": [
+      128,
+      512,
+      1024,
+      2048,
+      4096
+    ],
+    "batches": [
+      1,
+      4,
+      16,
+      32,
+      64,
+      128
+    ],
+    "decode_prompt": 64,
+    "steps": 64,
+    "reps": 5,
+    "gbps": 775,
+    "tflops": 134,
+    "attn": "copy",
+    "decode_only": true
+  },
+  "prefill": [],
+  "decode": [
+    {
+      "batch": 1,
+      "tpot_ms": 16.695704543963075,
+      "best_ms": 3.9873304774193548,
+      "launch_ms": 16.04093750938773,
+      "tokens_per_s": 59.89564545579992
+    },
+    {
+      "batch": 4,
+      "tpot_ms": 16.84662397019565,
+      "best_ms": 3.997985362580645,
+      "launch_ms": 16.17553096730262,
+      "tokens_per_s": 237.4362962618881
+    },
+    {
+      "batch": 16,
+      "tpot_ms": 16.98704296723008,
+      "best_ms": 4.040604903225806,
+      "launch_ms": 16.263271449133754,
+      "tokens_per_s": 941.8943621244616
+    },
+    {
+      "batch": 32,
+      "tpot_ms": 17.561814514920115,
+      "best_ms": 4.097430957419355,
+      "launch_ms": 16.75240637268871,
+      "tokens_per_s": 1822.135177023623
+    },
+    {
+      "batch": 64,
+      "tpot_ms": 18.464027089066803,
+      "best_ms": 4.211083065806451,
+      "launch_ms": 16.72864193096757,
+      "tokens_per_s": 3466.199420704741
+    },
+    {
+      "batch": 128,
+      "tpot_ms": 27.436730451881886,
+      "best_ms": 4.438387282580645,
+      "launch_ms": 16.645450494252145,
+      "tokens_per_s": 4665.278912313711
+    }
+  ],
+  "cache": {},
+  "memory": {}
+}

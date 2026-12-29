@@ -25,14 +25,25 @@ def generate_no_cache(model, ids, max_new, stop=()):
 
 @torch.inference_mode()
 def generate(model, ids, max_new, stop=()):
-    """Prefill the prompt once, then feed one token at a time."""
+    """Prefill the prompt once, then feed one token at a time.
+
+    With several requests, it runs until every row has produced a stop token. Rows that finish
+    early keep going, so cut each row at its first stop token.
+    """
     B, T = ids.shape
     w = model.embed_tokens.weight
     cache = KVCache(model.cfg, B, T + max_new, w.device, w.dtype)
 
+    stop_ids = torch.tensor(sorted(stop), device=ids.device)
+    done = torch.zeros(B, dtype=torch.bool, device=ids.device)
+
     nxt = model(ids, cache, last_only=True)[:, -1].argmax(-1, keepdim=True)         # prefill
     out = [nxt]
-    while len(out) < max_new and not (stop and nxt[0, 0].item() in stop):
+    while len(out) < max_new:
+        if stop:
+            done |= torch.isin(nxt[:, 0], stop_ids)
+            if done.all():
+                break
         nxt = model(nxt, cache, last_only=True)[:, -1].argmax(-1, keepdim=True)     # decode
         out.append(nxt)
     return torch.cat(out, dim=1)
