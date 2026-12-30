@@ -43,9 +43,9 @@ class Config:
 class KVCache:
     """Room for the keys and values of every layer, reserved once up front.
 
-    `length` is how many positions are filled. All requests in a batch must have
-    the same length for now; Phase 4 removes that limit.
+    `length` is how many positions are filled. All requests in the batch have the same length.
     """
+    mask = None                 # every stored position is real, so nothing needs hiding
 
     def __init__(self, cfg, batch, max_len, device, dtype):
         shape = (cfg.num_hidden_layers, batch, cfg.num_key_value_heads, max_len, cfg.head_dim)
@@ -53,6 +53,10 @@ class KVCache:
         self.v = torch.zeros(shape, device=device, dtype=dtype)
         self.max_len = max_len
         self.length = 0
+
+    def positions(self, T):
+        """The position numbers of the T tokens about to run."""
+        return torch.arange(self.length, self.length + T, device=self.k.device)
 
     def update(self, layer, k_new, v_new):
         """Store this pass's K and V, then return everything stored so far for the layer."""
@@ -62,8 +66,41 @@ class KVCache:
         self.v[layer, :, :, start:end] = v_new
         return self.k[layer, :, :, :end], self.v[layer, :, :, :end]
 
+    def advance(self, T):
+        self.length += T
+
     def bytes(self):
         return self.k.nbytes + self.v.nbytes
+
+
+class RowCache(KVCache):
+    """A KV cache where every row has its own length, so requests can join and leave at any time.
+
+    Used for decode only: one new token per row. Length 0 means the row is empty.
+    """
+
+    def __init__(self, cfg, batch, max_len, device, dtype):
+        super().__init__(cfg, batch, max_len, device, dtype)
+        self.lengths = [0] * batch
+        self.rows = torch.arange(batch, device=device)
+
+    def positions(self, T):
+        assert T == 1, "RowCache is for decode: one token per row"
+        self.end = max(self.lengths) + 1                                    # the longest row, new token included
+        assert self.end <= self.max_len, f"KV cache full: need {self.end}, have {self.max_len}"
+        self.pos = torch.tensor(self.lengths, device=self.k.device)         # [B], where each new token goes
+        # Row i may look at positions 0 .. its own length. Anything later is left over from an older request.
+        seen = torch.arange(self.end, device=self.k.device)[None] <= self.pos[:, None]
+        self.mask = seen[:, None, None, :]                                  # [B, 1, 1, S]
+        return self.pos[:, None, None]                                      # [B, 1, 1]
+
+    def update(self, layer, k_new, v_new):
+        self.k[layer][self.rows, :, self.pos] = k_new[:, :, 0]
+        self.v[layer][self.rows, :, self.pos] = v_new[:, :, 0]
+        return self.k[layer, :, :, :self.end], self.v[layer, :, :, :self.end]
+
+    def advance(self, T):
+        self.lengths = [n + 1 if n else 0 for n in self.lengths]
 
 
 # ---------------------------------------------------------------- 2. Small pieces
@@ -83,12 +120,12 @@ class RMSNorm(nn.Module):
 
 
 def rope_angles(cfg, positions, dtype):
-    """cos and sin of the rotation for each position. Shape [T, d] each."""
+    """cos and sin of the rotation for each position. [T] -> [T, d], or [B, 1, 1] -> [B, 1, 1, d]."""
     d = cfg.head_dim
     pair = torch.arange(0, d, 2, device=positions.device).float() / d      # d/2 pairs of numbers
     speed = 1.0 / (cfg.rope_theta ** pair)                                 # early pairs turn fast
-    angle = positions.float()[:, None] * speed[None, :]                    # [T, d/2]
-    angle = torch.cat([angle, angle], dim=-1)                              # [T, d]
+    angle = positions.float()[..., None] * speed                           # [..., d/2]
+    angle = torch.cat([angle, angle], dim=-1)                              # [..., d]
     return angle.cos().to(dtype), angle.sin().to(dtype)
 
 
@@ -129,22 +166,24 @@ class Attention(nn.Module):
         S = k.shape[2]
 
         # No token may see the future.
-        #   T == 1 : decode. Everything stored is the past, so no mask is needed.
+        #   T == 1 : decode. Everything stored is the past, so no causal mask is needed.
+        #            With a RowCache, `mask` hides leftovers past the end of the shorter rows.
         #   T == S : prefill. Use the standard lower-triangular mask.
         assert T == 1 or T == S, "feed the whole prompt at once, then one token at a time"
+        mask = cache.mask if cache is not None else None
 
         # Grouped-query attention: each K/V head serves H / K = 6 query heads.
         # scaled_dot_product_attention computes softmax(q @ k^T / sqrt(d)) @ v in one GPU kernel.
         if T == 1 and self.fold_heads:
             # Decode: treat the 6 query heads that share a K/V head as 6 "tokens" of that head.
             # The answer is identical and the cache is read in place, with no copy.
-            out = F.scaled_dot_product_attention(q.reshape(B, K, H // K, d), k, v)
+            out = F.scaled_dot_product_attention(q.reshape(B, K, H // K, d), k, v, attn_mask=mask)
             out = out.reshape(B, H, 1, d)
         else:
             # Prefill needs the causal mask, so repeat K and V to 12 heads: [B, H, S, d]
             k = k.repeat_interleave(H // K, dim=1)
             v = v.repeat_interleave(H // K, dim=1)
-            out = F.scaled_dot_product_attention(q, k, v, is_causal=(T > 1))
+            out = F.scaled_dot_product_attention(q, k, v, attn_mask=mask, is_causal=(T > 1))
         return self.o_proj(out.transpose(1, 2).reshape(B, T, H * d))
 
 
@@ -188,17 +227,15 @@ class Qwen2(nn.Module):
 
     def hidden(self, ids, cache=None):
         """ids [B, T] -> the vector for each token after all layers, [B, T, D]."""
-        start = cache.length if cache is not None else 0
         T = ids.shape[1]
-
         x = self.embed_tokens(ids)                                  # [B, T, D]
-        positions = torch.arange(start, start + T, device=ids.device)
+        positions = cache.positions(T) if cache is not None else torch.arange(T, device=ids.device)
         cos, sin = rope_angles(self.cfg, positions, x.dtype)        # same for every layer
 
         for layer in self.layers:
             x = layer(x, cos, sin, cache)
         if cache is not None:
-            cache.length += T                                       # only after ALL layers stored
+            cache.advance(T)                                        # only after ALL layers stored
         return x
 
     def logits(self, x):
